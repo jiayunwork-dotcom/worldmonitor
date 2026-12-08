@@ -10,6 +10,7 @@ import { promisify } from 'util';
 import pkg from './package.json';
 import { getSentryBuildMetadata } from './shared/sentry-build-metadata';
 import { appendChunkOwnership, chunkHasFirstPartyModule } from './shared/chunk-ownership';
+import { sourcemapScrubPlugin } from './shared/sourcemap-scrub';
 import { VARIANT_META, type VariantMeta } from './src/config/variant-meta';
 import {
   WEB_DASHBOARD_VARIANTS,
@@ -959,6 +960,13 @@ export default defineConfig(({ mode }) => {
   const activeMeta = VARIANT_META[activeVariant] || VARIANT_META.full;
   const emitPublicSourceMaps = process.env.WM_EMIT_SOURCEMAPS === '1'
     || process.env.VERCEL_ENV === 'preview';
+  // Public maps stay a preview/local debugging aid. A production deploy must
+  // never serve them — even when WM_EMIT_SOURCEMAPS=1 leaks into the build
+  // environment. The maps are still generated for the Sentry upload below;
+  // wm-sourcemap-scrub (last plugin) then removes every artifact and every
+  // sourceMappingURL reference from dist before it is published.
+  const isProductionDeploy = process.env.VERCEL_ENV === 'production';
+  const publishSourceMapsPublicly = emitPublicSourceMaps && !isProductionDeploy;
   // Sentry source-map upload. Gated on the token so a build without it (local,
   // fork, CI) behaves exactly as before rather than failing. Matching is by
   // debug ID — the plugin stamps the same id into the bundle and its map.
@@ -1003,10 +1011,11 @@ export default defineConfig(({ mode }) => {
               deploy: publishSentryRelease ? undefined : false,
             },
             sourcemaps: {
-              // Previews deliberately serve public maps (emitPublicSourceMaps);
+              // Previews deliberately serve public maps (publishSourceMapsPublicly);
               // leave those in place and only sweep them when production built
-              // them solely to upload.
-              filesToDeleteAfterUpload: emitPublicSourceMaps ? [] : ['dist/**/*.map'],
+              // them solely to upload. wm-sourcemap-scrub is the backstop for
+              // maps this glob cannot see (sw.js.map, *.map.gz/.br, public/).
+              filesToDeleteAfterUpload: publishSourceMapsPublicly ? [] : ['dist/**/*.map'],
             },
           })]
         : []),
@@ -1158,6 +1167,14 @@ export default defineConfig(({ mode }) => {
         devOptions: {
           enabled: false,
         },
+      }),
+      // Production deploys publish zero source maps. Registered last and
+      // enforce 'post', so its closeBundle runs after generateSW hashed the
+      // final bytes into the precache manifest, and its writeBundle runs after
+      // the Sentry plugin (enforce 'pre') uploaded the maps it then deletes.
+      sourcemapScrubPlugin({
+        outDir: resolve(__dirname, 'dist'),
+        enabled: isProductionDeploy,
       }),
     ],
     resolve: {

@@ -5,6 +5,7 @@ import path from 'path';
 import { defineConfig } from 'vite';
 import pkg from '../package.json';
 import { getSentryBuildMetadata } from '../shared/sentry-build-metadata';
+import { sourcemapScrubPlugin } from '../shared/sourcemap-scrub';
 
 // Mirrors the root config's gate. WORLDMONITOR-11Y and -107 are marketing-bundle
 // events that arrived with zero usable frames, so covering only the dashboard
@@ -56,6 +57,15 @@ export default defineConfig({
           },
         })]
       : []),
+    // /pro maps are Sentry-only in EVERY environment — this bundle emits into
+    // ../public/pro, which the root build copies wholesale into dist, so a
+    // leftover map or sourceMappingURL comment would ship publicly whatever
+    // the root's flags say. Strip references and sweep strays after the
+    // Sentry plugin (enforce 'pre') has uploaded them.
+    sourcemapScrubPlugin({
+      outDir: path.resolve(__dirname, '../public/pro'),
+      enabled: true,
+    }),
   ],
   base: '/pro/',
   // Local WebMCP testing uses chrome://flags/#enable-webmcp-testing instead of
