@@ -28,6 +28,7 @@ import {
   getChunkSizeWarning,
   isExpectedEmptyRpcClientWarning,
 } from './scripts/vite-build-warning-policy.mts';
+import { desktopLocalOverrideDefines } from './shared/desktop-local-override-env';
 
 // Env-dependent constants moved inside defineConfig function
 
@@ -988,6 +989,13 @@ export default defineConfig(({ mode }) => {
       // detects the marker and skips the comparison so dev tabs don't
       // reload on every focus.
       __BUILD_HASH__: JSON.stringify(process.env.VERCEL_GIT_COMMIT_SHA ?? 'dev'),
+      // Desktop-only local sidecar overrides (VITE_TAURI_API_BASE_URL,
+      // VITE_TAURI_REMOTE_API_BASE_URL) must never be inlined into a
+      // published web bundle. On Vercel production deploys these serialize
+      // to '' regardless of whether the value came from process env or a
+      // local dotenv file; see shared/desktop-local-override-env.ts. Dev and
+      // non-production builds keep the overrides working.
+      ...desktopLocalOverrideDefines(),
     },
     plugins: [
       // Ship readable dashboard stack traces to Sentry. Without this every

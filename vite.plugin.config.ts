@@ -1,6 +1,7 @@
 import { defineConfig } from 'vite';
 import { resolve } from 'node:path';
 import pkg from './package.json';
+import { desktopLocalOverrideDefines } from './shared/desktop-local-override-env';
 
 export default defineConfig({
   base: '/plugin/',
@@ -15,6 +16,10 @@ export default defineConfig({
   define: {
     'import.meta.env.VITE_PMTILES_URL': JSON.stringify(''),
     'import.meta.env.VITE_COUNTRY_OVERRIDES_URL': JSON.stringify('/data/country-boundary-overrides.geojson'),
+    // Production web/plugin builds must not ship desktop local sidecar
+    // overrides; see shared/desktop-local-override-env.ts. No-op outside
+    // VERCEL_ENV=production, so local plugin builds keep working.
+    ...desktopLocalOverrideDefines(),
     __APP_VERSION__: JSON.stringify(pkg.version),
     __BUILD_HASH__: JSON.stringify(process.env.VERCEL_GIT_COMMIT_SHA ?? 'dev'),
     __CLERK_JS_VERSION__: JSON.stringify(pkg.dependencies['@clerk/clerk-js'].replace(/^[\^~>=<\s]*/, '')),

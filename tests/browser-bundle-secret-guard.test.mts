@@ -127,6 +127,24 @@ const CLIENT_ENV_ALLOWLIST = new Set([
 // the browser bundle. Keep this list narrow.
 const SAFE_ENV_PREFIXES = ['VITE_', 'PUBLIC_'];
 
+// Desktop-only local sidecar overrides (see shared/desktop-local-override-env.ts
+// and EXCLUDED_DESKTOP_BUILD_ENV in scripts/check-desktop-build-env.mjs). They
+// exist for Tauri local debugging and must never be inlined into a published
+// web bundle (dist/ and dist/plugin/), even when a build machine still has
+// them set from a local `npm run dev` session or a `.env.production.local`.
+const DESKTOP_LOCAL_OVERRIDE_ENV_NAMES = [
+  'VITE_TAURI_API_BASE_URL',
+  'VITE_TAURI_REMOTE_API_BASE_URL',
+] as const;
+
+// Public, browser-safe VITE_* values whose literals are meant to appear in
+// published bundles. When one of them equals a desktop override value, the
+// public occurrence must not be reported as a leak (the override itself is
+// still expected to have been blanked at build time).
+const PUBLIC_BROWSER_ENV_NAMES = [
+  'VITE_WS_API_URL',
+] as const;
+
 const __dirname = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(__dirname, '..');
 const CLIENT_SOURCE_EXTENSIONS = new Set(['.ts', '.tsx', '.js', '.jsx', '.mts', '.mjs']);
@@ -319,6 +337,58 @@ describe('browser bundle secret guard (#3704)', () => {
           !source.includes(value),
           `${envName} value was found in built browser asset ${relative(repoRoot, file)}. ` +
             `Rotate the credential and remove any client-prefixed copy from deployment env.`,
+        );
+      }
+    }
+  });
+
+  it('built browser assets do not contain desktop-only local API override values when dist exists', async () => {
+    // Backstop for the Vercel production guard in
+    // shared/desktop-local-override-env.ts: if the define blanking ever
+    // regresses, a VITE_TAURI_* value still set on the build machine (process
+    // env or .env.production.local, including a value left over from a local
+    // `npm run dev`) would be inlined verbatim. Scans the directory pointed at
+    // by WM_BROWSER_BUNDLE_GUARD_DIST_DIR, so it can be re-run against an old
+    // build without rebuilding — including dist/plugin when pointed there.
+    const distDir = process.env.WM_BROWSER_BUNDLE_GUARD_DIST_DIR || resolve(repoRoot, 'dist');
+    try {
+      if (!(await stat(distDir)).isDirectory()) return;
+    } catch {
+      return;
+    }
+
+    // Empty values count as unset. No length floor: a short loopback URL is
+    // just as sensitive as a long one.
+    const overrideValues = DESKTOP_LOCAL_OVERRIDE_ENV_NAMES
+      .map((envName) => [envName, process.env[envName]] as const)
+      .filter((entry): entry is readonly [string, string] => typeof entry[1] === 'string' && entry[1].length > 0);
+
+    if (overrideValues.length === 0) return;
+
+    // Public VITE_* values are expected to appear in the bundle. An override
+    // that happens to equal one must not turn that public occurrence into a
+    // failure — the build guard blanked the override, and the surviving
+    // string is the public value doing its normal job.
+    const publicValues = new Set(
+      PUBLIC_BROWSER_ENV_NAMES
+        .map((envName) => process.env[envName])
+        .filter((value): value is string => typeof value === 'string' && value.length > 0),
+    );
+    const guardedValues = overrideValues.filter(([, value]) => !publicValues.has(value));
+    if (guardedValues.length === 0) return;
+
+    const assetFiles = await listFiles(distDir, BUILT_ASSET_EXTENSIONS);
+    // The assertion message names the variable and file but never the value,
+    // so a failure cannot print the local service address into CI logs.
+    for (const file of assetFiles) {
+      const source = await readFile(file, 'utf8');
+      for (const [envName, value] of guardedValues) {
+        assert.ok(
+          !source.includes(value),
+          `${envName} value was found verbatim in built browser asset ${relative(repoRoot, file)}. ` +
+            `Desktop-only local API overrides must be blanked in production web builds ` +
+            `(see shared/desktop-local-override-env.ts). Check VERCEL_ENV and remove the ` +
+            `override from the build environment or .env.production.local.`,
         );
       }
     }
